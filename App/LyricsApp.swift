@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct LyricsApp: App {
@@ -40,6 +41,7 @@ struct ContentView: View {
             if hasClientID && auth.isLoggedIn { engine.start(auth: auth) }
         }
         .onChange(of: scenePhase) { _, phase in
+            engine.log("화면 상태: \(phase == .active ? "앱화면" : phase == .background ? "백그라운드" : "전환중")")
             if phase == .active, hasClientID, auth.isLoggedIn { engine.start(auth: auth) }
         }
         .onChange(of: auth.isLoggedIn) { _, loggedIn in
@@ -217,6 +219,15 @@ struct ContentView: View {
                     Toggle("백그라운드에서 계속 실행", isOn: $engine.keepAliveOn)
                     Text("백그라운드 실행을 끄면 앱을 나갔을 때 아일랜드 가사가 멈춰요. 켜두면 배터리를 조금 더 써요.")
                         .font(.footnote).foregroundStyle(Color.secondary)
+                }
+                Section("진단 기록") {
+                    Button("기록 복사하기") {
+                        UIPasteboard.general.string = engine.debugLog.joined(separator: "\n")
+                    }
+                    ForEach(Array(engine.debugLog.suffix(40).reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                    }
                 }
                 Section("계정") {
                     Button("Client ID 바꾸기") {

@@ -2,6 +2,7 @@ import ActivityKit
 import AVFoundation
 import Combine
 import Foundation
+import UIKit
 
 // MARK: - 백그라운드 유지 (무음 오디오)
 // 앱이 백그라운드에서도 계속 돌아야 잠금화면/아일랜드 가사를 바꿀 수 있어요.
@@ -10,6 +11,8 @@ import Foundation
 final class BackgroundKeeper {
     static let shared = BackgroundKeeper()
     private var player: AVAudioPlayer?
+    private(set) var lastError: String?
+    var isPlaying: Bool { player?.isPlaying ?? false }
 
     private init() {
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
@@ -28,11 +31,13 @@ final class BackgroundKeeper {
             try session.setActive(true)
             let p = try AVAudioPlayer(data: Self.silentWAV())
             p.numberOfLoops = -1
-            p.volume = 0
+            p.volume = 1   // 샘플 자체가 무음이라 소리는 안 나요
             p.prepareToPlay()
             p.play()
             player = p
+            lastError = nil
         } catch {
+            lastError = error.localizedDescription
             print("BackgroundKeeper error:", error)
         }
     }
@@ -78,23 +83,26 @@ final class LiveActivityManager {
         }
     }
 
-    func update(_ state: LyricsAttributes.ContentState) async {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        if state == lastState { return }
+    @discardableResult
+    func update(_ state: LyricsAttributes.ContentState) async -> String? {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return "실시간 현황이 꺼져 있음" }
+        if state == lastState { return nil }
         lastState = state
         let content = ActivityContent(state: state, staleDate: nil)
 
         if let activity, activity.activityState == .active {
             await activity.update(content)
+            return "아일랜드 갱신"
         } else {
             // 새로 시작하는 건 앱이 화면에 떠 있을 때만 가능
             do {
                 activity = try Activity.request(attributes: LyricsAttributes(appName: "가사"),
                                                 content: content, pushType: nil)
+                return "아일랜드 시작"
             } catch {
                 activity = nil
                 lastState = nil
-                print("Live Activity 시작 실패:", error)
+                return "아일랜드 시작 실패: \(error.localizedDescription)"
             }
         }
     }
@@ -133,6 +141,31 @@ final class LyricsEngine: ObservableObject {
     }
 
     var isSynced: Bool { (lines.first?.time ?? -1) >= 0 }
+
+    // MARK: 진단 기록
+    @Published var debugLog: [String] = []
+    private let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    func log(_ message: String) {
+        debugLog.append("\(timeFormatter.string(from: Date())) \(message)")
+        if debugLog.count > 80 { debugLog.removeFirst(debugLog.count - 80) }
+    }
+
+    private var appStateText: String {
+        let app = UIApplication.shared
+        switch app.applicationState {
+        case .active: return "앱화면"
+        case .inactive: return "전환중"
+        case .background:
+            let t = app.backgroundTimeRemaining
+            return t > 100_000 ? "백그라운드(무제한)" : "백그라운드(\(Int(t))초 남음)"
+        @unknown default: return "?"
+        }
+    }
 
     private let live = LiveActivityManager()
     private var lastFetch = Date()
@@ -190,6 +223,8 @@ final class LyricsEngine: ObservableObject {
             nowPlaying = np
             lastFetch = Date()
             if keepAliveOn { BackgroundKeeper.shared.ensurePlaying() }
+            let keeper = BackgroundKeeper.shared
+            log("poll \(np?.isPlaying == true ? "▶" : "⏸") \(appStateText) 무음:\(keeper.isPlaying ? "on" : "off")\(keeper.lastError.map { " 오류:" + $0 } ?? "")")
 
             guard let np else {
                 status = "Spotify에서 음악을 재생해 주세요"
@@ -221,6 +256,7 @@ final class LyricsEngine: ObservableObject {
                 auth.invalidateAccessToken()
             }
             status = "연결 오류: \(error.localizedDescription)"
+            log("오류: \(error.localizedDescription)")
         }
     }
 
@@ -263,6 +299,11 @@ final class LyricsEngine: ObservableObject {
             trackEnd: start.addingTimeInterval(max(duration, 1)),
             progress: duration > 0 ? pos / duration : 0
         )
-        Task { await live.update(state) }
+        let preview = String(cur.prefix(10))
+        Task {
+            if let result = await live.update(state) {
+                self.log("\(result) · \(preview)")
+            }
+        }
     }
 }
