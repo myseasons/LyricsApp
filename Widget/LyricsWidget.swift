@@ -55,21 +55,43 @@ struct LyricsLiveActivity: Widget {
                     .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Image(systemName: "music.note")
-                    .foregroundStyle(Color.green)
-            } compactTrailing: {
-                // 평소(작은 상태)에 보이는 가사
-                Text(context.state.currentLine)
-                    .font(.caption2.bold())
+                // 평소(작은 상태): 가사를 섬 양쪽에 나눠서 표시
+                Text(splitLine(context.state.currentLine).0)
+                    .font(.caption.bold())
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .frame(maxWidth: 120)
+                    .minimumScaleFactor(0.5)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            } compactTrailing: {
+                Text(splitLine(context.state.currentLine).1)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } minimal: {
                 Image(systemName: "music.note")
                     .foregroundStyle(Color.green)
             }
         }
     }
+}
+
+/// 가사 한 줄을 띄어쓰기 기준으로 반으로 나눔 (짧은 줄은 오른쪽에만)
+func splitLine(_ s: String) -> (String, String) {
+    let chars = Array(s)
+    guard chars.count > 6 else { return ("♪", s) }
+    let mid = chars.count / 2
+    var best: Int?
+    for (i, c) in chars.enumerated() where c == " " {
+        if let b = best {
+            if abs(i - mid) < abs(b - mid) { best = i }
+        } else {
+            best = i
+        }
+    }
+    let cut = best ?? mid
+    let left = String(chars[..<cut]).trimmingCharacters(in: .whitespaces)
+    let right = String(chars[cut...]).trimmingCharacters(in: .whitespaces)
+    return (left.isEmpty ? "♪" : left, right)
 }
 
 struct LockScreenLyricsView: View {
