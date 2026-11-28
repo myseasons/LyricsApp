@@ -142,6 +142,32 @@ final class LyricsEngine: ObservableObject {
 
     var isSynced: Bool { (lines.first?.time ?? -1) >= 0 }
 
+    // MARK: 앨범 아트 · 대표 색
+    static let defaultAccent = UIColor(red: 0.42, green: 0.26, blue: 0.78, alpha: 1)
+    @Published var artwork: UIImage?
+    @Published var accent: UIColor = LyricsEngine.defaultAccent
+    var accentHex: String { accent.hexString }
+    var currentPosition: Double { songPosition }
+
+    private func loadArtwork(for np: NowPlaying) {
+        guard let url = np.artworkURL else {
+            artwork = nil
+            accent = Self.defaultAccent
+            LyricsPiPManager.shared.setArtwork(nil, accent: accent)
+            return
+        }
+        Task {
+            guard let result = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: result.0) else { return }
+            guard self.loadedTrackID == np.trackID else { return }
+            let color = (image.averageColor() ?? Self.defaultAccent).tunedAccent()
+            self.artwork = image
+            self.accent = color
+            LyricsPiPManager.shared.setArtwork(image, accent: color)
+            self.pushLiveActivity()
+        }
+    }
+
     // MARK: 진단 기록
     @Published var debugLog: [String] = []
     private let timeFormatter: DateFormatter = {
@@ -246,6 +272,7 @@ final class LyricsEngine: ObservableObject {
                 lines = []
                 currentIndex = nil
                 status = "가사 찾는 중…"
+                loadArtwork(for: np)
                 pushLiveActivity()
                 let found = await LyricsAPI.fetch(for: np)
                 guard loadedTrackID == np.trackID else { return }
@@ -290,7 +317,7 @@ final class LyricsEngine: ObservableObject {
             nxt = lines[0].text
         }
 
-        LyricsPiPManager.shared.update(title: "\(np.title) · \(np.artist)", current: cur, next: nxt)
+        LyricsPiPManager.shared.update(title: np.title, artist: np.artist, current: cur, next: nxt)
         guard liveActivityOn else { return }
 
         let pos = songPosition
@@ -304,7 +331,8 @@ final class LyricsEngine: ObservableObject {
             isPlaying: np.isPlaying,
             trackStart: start,
             trackEnd: start.addingTimeInterval(max(duration, 1)),
-            progress: duration > 0 ? pos / duration : 0
+            progress: duration > 0 ? pos / duration : 0,
+            accentHex: accent.hexString
         )
         let preview = String(cur.prefix(10))
         Task {
@@ -312,5 +340,53 @@ final class LyricsEngine: ObservableObject {
                 self.log("\(result) · \(preview)")
             }
         }
+    }
+}
+
+
+// MARK: - 앨범 색 뽑기
+
+extension UIImage {
+    /// 앨범 아트를 16x16으로 줄여서 평균 색 계산
+    func averageColor() -> UIColor? {
+        guard let cg = cgImage else { return nil }
+        let n = 16
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        let ok: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: n, height: n, bitsPerComponent: 8,
+                                      bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+            return true
+        }
+        guard ok else { return nil }
+        var r = 0.0, g = 0.0, b = 0.0, weightSum = 0.0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let pr = Double(px[i]) / 255, pg = Double(px[i + 1]) / 255, pb = Double(px[i + 2]) / 255
+            // 채도가 높은 픽셀에 가중치를 더 줘서 칙칙한 색을 피함
+            let maxC = max(pr, pg, pb), minC = min(pr, pg, pb)
+            let w = 0.15 + (maxC - minC) * 2
+            r += pr * w; g += pg * w; b += pb * w; weightSum += w
+        }
+        guard weightSum > 0 else { return nil }
+        return UIColor(red: r / weightSum, green: g / weightSum, blue: b / weightSum, alpha: 1)
+    }
+}
+
+extension UIColor {
+    /// 배경으로 쓰기 좋게 채도·밝기 보정
+    func tunedAccent() -> UIColor {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return UIColor(hue: h, saturation: min(1, max(s, 0.45) * 1.1),
+                       brightness: min(max(b, 0.45), 0.72), alpha: 1)
+    }
+
+    var hexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "%02X%02X%02X",
+                      Int(max(0, min(1, r)) * 255), Int(max(0, min(1, g)) * 255), Int(max(0, min(1, b)) * 255))
     }
 }

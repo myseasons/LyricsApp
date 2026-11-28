@@ -21,8 +21,11 @@ final class LyricsPiPManager: NSObject, ObservableObject,
     private var possibleObservation: NSKeyValueObservation?
     private let size = CGSize(width: 900, height: 300)
     private var title = ""
+    private var artist = ""
     private var current = "♪"
     private var next = ""
+    private var artwork: UIImage?
+    private var accent = UIColor(red: 0.42, green: 0.26, blue: 0.78, alpha: 1)
 
     override init() {
         super.init()
@@ -53,11 +56,19 @@ final class LyricsPiPManager: NSObject, ObservableObject,
     func start() { controller?.startPictureInPicture() }
     func stop() { controller?.stopPictureInPicture() }
 
-    func update(title: String, current: String, next: String) {
-        guard title != self.title || current != self.current || next != self.next else { return }
+    func update(title: String, artist: String, current: String, next: String) {
+        guard title != self.title || artist != self.artist
+                || current != self.current || next != self.next else { return }
         self.title = title
+        self.artist = artist
         self.current = current
         self.next = next
+        render()
+    }
+
+    func setArtwork(_ image: UIImage?, accent: UIColor) {
+        artwork = image
+        self.accent = accent
         render()
     }
 
@@ -94,33 +105,66 @@ final class LyricsPiPManager: NSObject, ObservableObject,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                     | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
 
-        ctx.setFillColor(UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1).cgColor)
+        // 배경: 앨범 색 → 검정 그라데이션
+        let dark = accent.withAlphaComponent(1)
+        let colors = [dark.cgColor,
+                      UIColor(white: 0.06, alpha: 1).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.85]) {
+            ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+        }
+        ctx.setFillColor(UIColor(white: 0, alpha: 0.25).cgColor)
         ctx.fill(CGRect(origin: .zero, size: size))
+
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
 
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
 
-        let w = size.width - 80
-        drawText(title, in: CGRect(x: 40, y: 18, width: w, height: 44),
-                 maxSize: 28, weight: .medium, color: UIColor(white: 0.6, alpha: 1))
-        drawText(current, in: CGRect(x: 40, y: 70, width: w, height: 140),
-                 maxSize: 66, weight: .heavy, color: .white)
-        drawText(next, in: CGRect(x: 40, y: 218, width: w, height: 64),
-                 maxSize: 38, weight: .semibold, color: UIColor(white: 0.55, alpha: 1))
+        // 왼쪽: 앨범 아트
+        let artRect = CGRect(x: 36, y: 36, width: 228, height: 228)
+        ctx.saveGState()
+        UIBezierPath(roundedRect: artRect, cornerRadius: 30).addClip()
+        if let artwork {
+            artwork.draw(in: artRect)
+        } else {
+            UIColor(white: 1, alpha: 0.12).setFill()
+            UIRectFill(artRect)
+            drawText("♪", in: artRect.insetBy(dx: 0, dy: 60), maxSize: 90, weight: .bold,
+                     color: UIColor(white: 1, alpha: 0.6), alignment: .center)
+        }
+        ctx.restoreGState()
+
+        // 오른쪽: 제목 · 현재 가사 · 다음 가사
+        let x: CGFloat = 296
+        let w = size.width - x - 36
+        let meta = artist.isEmpty ? title : "\(title) · \(artist)"
+        drawText(meta, in: CGRect(x: x, y: 34, width: w, height: 40),
+                 maxSize: 26, weight: .semibold, color: UIColor(white: 1, alpha: 0.6), alignment: .left)
+        drawText(current, in: CGRect(x: x, y: 78, width: w, height: 136),
+                 maxSize: 62, weight: .heavy, color: .white, alignment: .left)
+        drawText(next, in: CGRect(x: x, y: 220, width: w, height: 50),
+                 maxSize: 34, weight: .bold, color: UIColor(white: 1, alpha: 0.45), alignment: .left)
+    }
+
+    private func roundedFont(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        if let d = base.fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: d, size: size)
+        }
+        return base
     }
 
     private func drawText(_ text: String, in rect: CGRect, maxSize: CGFloat,
-                          weight: UIFont.Weight, color: UIColor) {
+                          weight: UIFont.Weight, color: UIColor, alignment: NSTextAlignment) {
         guard !text.isEmpty else { return }
         let para = NSMutableParagraphStyle()
-        para.alignment = .center
+        para.alignment = alignment
         para.lineBreakMode = .byWordWrapping
         var fontSize = maxSize
         while true {
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: fontSize, weight: weight),
+                .font: roundedFont(fontSize, weight),
                 .foregroundColor: color,
                 .paragraphStyle: para
             ]
