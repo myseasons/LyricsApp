@@ -243,44 +243,142 @@ enum SpotifyAPI {
 
 // MARK: - LRCLIB 가사
 
+enum LyricsResult {
+    case synced([LyricLine])
+    case plain([LyricLine])
+    case instrumental
+    case notFound
+}
+
+/// LRCLIB 검색 결과 한 건
+struct LyricsCandidate: Identifiable, Decodable, Hashable {
+    let id: Int
+    let trackName: String?
+    let artistName: String?
+    let albumName: String?
+    let duration: Double?
+    let instrumental: Bool?
+    let plainLyrics: String?
+    let syncedLyrics: String?
+}
+
 enum LyricsAPI {
-    private struct Result: Decodable {
-        let syncedLyrics: String?
-        let plainLyrics: String?
+    // MARK: 자동 검색
+
+    static func fetch(for np: NowPlaying) async -> LyricsResult {
+        // 0) 사용자가 직접 골라둔 가사가 있으면 그걸 사용
+        if let id = UserDefaults.standard.object(forKey: overrideKey(np.trackID)) as? Int,
+           let picked: LyricsCandidate = try? await get(URL(string: "https://lrclib.net/api/get/\(id)")!) {
+            return result(from: picked)
+        }
+
+        let artist = np.artist.components(separatedBy: ", ").first ?? np.artist
+        let duration = Double(np.durationMs) / 1000
+        let cleanTitle = clean(np.title)
+        var plainFallback: LyricsCandidate?
+
+        // 1) 정확히 일치 (원래 제목 → 꼬리 뗀 제목)
+        for title in Array(Set([np.title, cleanTitle])) {
+            if let c = await exact(title: title, artist: artist, album: np.album, duration: duration) {
+                if c.syncedLyrics != nil || c.instrumental == true { return result(from: c) }
+                if c.plainLyrics != nil { plainFallback = plainFallback ?? c }
+            }
+        }
+
+        // 2) 제목+가수 검색 → 자유 검색 순서로 넓혀가며 찾기
+        var candidates = await search(track: cleanTitle, artist: artist)
+        if !candidates.contains(where: { $0.syncedLyrics != nil }) {
+            candidates += await search(query: "\(cleanTitle) \(artist)")
+        }
+        if let best = pickBest(candidates, duration: duration) {
+            if best.syncedLyrics != nil || best.instrumental == true || plainFallback == nil {
+                return result(from: best)
+            }
+        }
+        if let plainFallback { return result(from: plainFallback) }
+        return .notFound
     }
 
-    static func fetch(for np: NowPlaying) async -> [LyricLine] {
-        let mainArtist = np.artist.components(separatedBy: ", ").first ?? np.artist
+    // MARK: 직접 검색 · 지정
 
-        var exact = URLComponents(string: "https://lrclib.net/api/get")!
-        exact.queryItems = [
-            URLQueryItem(name: "track_name", value: np.title),
-            URLQueryItem(name: "artist_name", value: mainArtist),
-            URLQueryItem(name: "album_name", value: np.album),
-            URLQueryItem(name: "duration", value: String(np.durationMs / 1000))
-        ]
-        let exactResult: Result? = try? await get(exact.url!)
-        if let synced = exactResult?.syncedLyrics { return parseLRC(synced) }
+    static func search(query: String) async -> [LyricsCandidate] {
+        var c = URLComponents(string: "https://lrclib.net/api/search")!
+        c.queryItems = [URLQueryItem(name: "q", value: query)]
+        return (try? await get(c.url!)) ?? []
+    }
 
-        var search = URLComponents(string: "https://lrclib.net/api/search")!
-        search.queryItems = [
-            URLQueryItem(name: "track_name", value: np.title),
-            URLQueryItem(name: "artist_name", value: mainArtist)
+    static func setOverride(trackID: String, id: Int) {
+        UserDefaults.standard.set(id, forKey: overrideKey(trackID))
+    }
+
+    static func clearOverride(trackID: String) {
+        UserDefaults.standard.removeObject(forKey: overrideKey(trackID))
+    }
+
+    static func hasOverride(trackID: String) -> Bool {
+        UserDefaults.standard.object(forKey: overrideKey(trackID)) != nil
+    }
+
+    static func result(from c: LyricsCandidate) -> LyricsResult {
+        if let synced = c.syncedLyrics, !synced.isEmpty {
+            let lines = parseLRC(synced)
+            if !lines.isEmpty { return .synced(lines) }
+        }
+        if c.instrumental == true { return .instrumental }
+        if let plain = c.plainLyrics, !plain.isEmpty {
+            return .plain(plain.components(separatedBy: .newlines).map { LyricLine(time: -1, text: $0) })
+        }
+        return .notFound
+    }
+
+    // MARK: 내부
+
+    private static func overrideKey(_ trackID: String) -> String { "lyrics_override_\(trackID)" }
+
+    /// "(feat. ~)", "[Remastered]", " - Live" 같은 꼬리 떼기
+    static func clean(_ title: String) -> String {
+        var t = title.replacingOccurrences(of: #"\s*[\(\[\{][^\)\]\}]*[\)\]\}]"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\s+-\s+.*$"#, with: "", options: .regularExpression)
+        t = t.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? title : t
+    }
+
+    private static func exact(title: String, artist: String, album: String, duration: Double) async -> LyricsCandidate? {
+        var c = URLComponents(string: "https://lrclib.net/api/get")!
+        c.queryItems = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "album_name", value: album),
+            URLQueryItem(name: "duration", value: String(Int(duration.rounded())))
         ]
-        let results: [Result] = (try? await get(search.url!)) ?? []
-        if let synced = results.first(where: { $0.syncedLyrics != nil })?.syncedLyrics {
-            return parseLRC(synced)
+        return try? await get(c.url!)
+    }
+
+    private static func search(track: String, artist: String) async -> [LyricsCandidate] {
+        var c = URLComponents(string: "https://lrclib.net/api/search")!
+        c.queryItems = [
+            URLQueryItem(name: "track_name", value: track),
+            URLQueryItem(name: "artist_name", value: artist)
+        ]
+        return (try? await get(c.url!)) ?? []
+    }
+
+    /// 길이가 비슷한 것 중 싱크 가사 > 연주곡 > 일반 가사 순으로 고르기
+    private static func pickBest(_ list: [LyricsCandidate], duration: Double) -> LyricsCandidate? {
+        let close = list.filter { c in
+            guard let d = c.duration, duration > 0 else { return true }
+            return abs(d - duration) <= 5
         }
-        let plain = exactResult?.plainLyrics ?? results.first(where: { $0.plainLyrics != nil })?.plainLyrics
-        if let plain {
-            return plain.components(separatedBy: .newlines).map { LyricLine(time: -1, text: $0) }
-        }
-        return []
+        let pool = close.isEmpty ? [] : close
+        return pool.first(where: { $0.syncedLyrics != nil })
+            ?? pool.first(where: { $0.instrumental == true })
+            ?? pool.first(where: { $0.plainLyrics != nil })
     }
 
     private static func get<T: Decodable>(_ url: URL) async throws -> T {
         var req = URLRequest(url: url)
-        req.setValue("DynLyricsClone/1.0 (personal use)", forHTTPHeaderField: "User-Agent")
+        req.setValue("DynLyricsClone/1.1 (personal use)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
         let (data, response) = try await URLSession.shared.data(for: req)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw URLError(.fileDoesNotExist)
@@ -300,7 +398,7 @@ enum LyricsAPI {
             for m in matches {
                 let minutes = Double(ns.substring(with: m.range(at: 1))) ?? 0
                 let seconds = Double(ns.substring(with: m.range(at: 2))) ?? 0
-                lines.append(LyricLine(time: minutes * 60 + seconds, text: lyric.isEmpty ? "♪" : lyric))
+                lines.append(LyricLine(time: minutes * 60 + seconds, text: lyric))
             }
         }
         return lines.sorted { $0.time < $1.time }

@@ -148,11 +148,7 @@ final class LyricsPiPManager: NSObject, ObservableObject,
     }
 
     private func roundedFont(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
-        let base = UIFont.systemFont(ofSize: size, weight: weight)
-        if let d = base.fontDescriptor.withDesign(.rounded) {
-            return UIFont(descriptor: d, size: size)
-        }
-        return base
+        UIFont.systemFont(ofSize: size, weight: weight)   // Apple Music과 같은 SF Pro
     }
 
     private func drawText(_ text: String, in rect: CGRect, maxSize: CGFloat,

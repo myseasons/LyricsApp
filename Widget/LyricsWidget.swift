@@ -28,10 +28,10 @@ struct LyricsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(state.title)
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .font(.system(size: 15, weight: .bold))
                             .lineLimit(1)
                         Text(state.artist)
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.6))
                             .lineLimit(1)
                     }
@@ -46,12 +46,12 @@ struct LyricsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(state.currentLine)
-                            .font(.system(size: 21, weight: .heavy, design: .rounded))
+                            .font(.system(size: 21, weight: .heavy))
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
                         if !state.nextLine.isEmpty {
                             Text(state.nextLine)
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(Color.white.opacity(0.45))
                                 .lineLimit(1)
                         }
@@ -64,13 +64,13 @@ struct LyricsLiveActivity: Widget {
             } compactLeading: {
                 // 평소(작은 상태): 가사를 섬 양쪽에 나눠서 표시
                 Text(splitLine(state.currentLine).0)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 13, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } compactTrailing: {
                 Text(splitLine(state.currentLine).1)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 13, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,10 +130,10 @@ struct LockScreenLyricsView: View {
                 AccentBadge(accent: accent, size: 34)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(state.title)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
                     Text(state.artist)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.6))
                         .lineLimit(1)
                 }
@@ -143,13 +143,13 @@ struct LockScreenLyricsView: View {
                     .foregroundStyle(accent)
             }
             Text(state.currentLine)
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                .font(.system(size: 22, weight: .heavy))
                 .foregroundStyle(Color.white)
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
             if !state.nextLine.isEmpty {
                 Text(state.nextLine)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.45))
                     .lineLimit(1)
             }

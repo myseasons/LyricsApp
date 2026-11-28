@@ -115,14 +115,29 @@ final class LiveActivityManager {
     }
 }
 
+// MARK: - 화면에 보여줄 가사 줄 (가사 + 쉬는 구간)
+
+struct LyricRow: Identifiable, Equatable {
+    let id = UUID()
+    let start: Double     // 초 (싱크 없는 가사는 -1)
+    let end: Double
+    let text: String
+    let isGap: Bool       // 간주 · 쉬는 구간 (• • •)
+}
+
+enum LyricsState: Equatable {
+    case idle, loading, synced, plain, instrumental, notFound
+}
+
 // MARK: - 가사 엔진: 재생 위치 추적 + 현재 줄 계산 + 아일랜드 갱신
 
 @MainActor
 final class LyricsEngine: ObservableObject {
     @Published var nowPlaying: NowPlaying?
-    @Published var lines: [LyricLine] = []
-    @Published var currentIndex: Int?
-    @Published var status = "Spotify에서 음악을 재생해 주세요"
+    @Published var rows: [LyricRow] = []
+    @Published var currentRow: Int?
+    @Published var lyricsState: LyricsState = .idle
+    @Published var status = ""
 
     @Published var offset: Double {
         didSet { UserDefaults.standard.set(offset, forKey: "offset") }
@@ -140,18 +155,22 @@ final class LyricsEngine: ObservableObject {
         }
     }
 
-    var isSynced: Bool { (lines.first?.time ?? -1) >= 0 }
+    var isSynced: Bool { lyricsState == .synced }
 
     // MARK: 앨범 아트 · 대표 색
     static let defaultAccent = UIColor(red: 0.42, green: 0.26, blue: 0.78, alpha: 1)
     @Published var artwork: UIImage?
+    @Published var backdrop: UIImage?          // 배경용으로 아주 작게 줄인 앨범 아트
     @Published var accent: UIColor = LyricsEngine.defaultAccent
     var accentHex: String { accent.hexString }
+    /// 가사 기준 현재 시각 (싱크 보정 포함)
+    var lyricTime: Double { songPosition + offset }
     var currentPosition: Double { songPosition }
 
     private func loadArtwork(for np: NowPlaying) {
         guard let url = np.artworkURL else {
             artwork = nil
+            backdrop = nil
             accent = Self.defaultAccent
             LyricsPiPManager.shared.setArtwork(nil, accent: accent)
             return
@@ -162,6 +181,7 @@ final class LyricsEngine: ObservableObject {
             guard self.loadedTrackID == np.trackID else { return }
             let color = (image.averageColor() ?? Self.defaultAccent).tunedAccent()
             self.artwork = image
+            self.backdrop = image.tiny(24)
             self.accent = color
             LyricsPiPManager.shared.setArtwork(image, accent: color)
             self.pushLiveActivity()
@@ -236,6 +256,82 @@ final class LyricsEngine: ObservableObject {
         Task { await live.end() }
     }
 
+    // MARK: 가사 다시 찾기 · 직접 지정
+
+    var hasManualLyrics: Bool {
+        guard let np = nowPlaying else { return false }
+        return LyricsAPI.hasOverride(trackID: np.trackID)
+    }
+
+    func reloadLyrics() {
+        guard let np = nowPlaying else { return }
+        Task { await loadLyrics(for: np) }
+    }
+
+    func applyCandidate(_ candidate: LyricsCandidate) {
+        guard let np = nowPlaying else { return }
+        LyricsAPI.setOverride(trackID: np.trackID, id: candidate.id)
+        apply(LyricsAPI.result(from: candidate), for: np)
+    }
+
+    func clearManualLyrics() {
+        guard let np = nowPlaying else { return }
+        LyricsAPI.clearOverride(trackID: np.trackID)
+        reloadLyrics()
+    }
+
+    private func loadLyrics(for np: NowPlaying) async {
+        lyricsState = .loading
+        rows = []
+        currentRow = nil
+        pushLiveActivity()
+        let result = await LyricsAPI.fetch(for: np)
+        guard loadedTrackID == np.trackID else { return }
+        apply(result, for: np)
+    }
+
+    private func apply(_ result: LyricsResult, for np: NowPlaying) {
+        currentRow = nil
+        switch result {
+        case .synced(let lines):
+            rows = Self.buildRows(lines, duration: Double(np.durationMs) / 1000)
+            lyricsState = .synced
+        case .plain(let lines):
+            rows = lines.map { LyricRow(start: -1, end: -1, text: $0.text, isGap: false) }
+            lyricsState = .plain
+        case .instrumental:
+            rows = []
+            lyricsState = .instrumental
+        case .notFound:
+            rows = []
+            lyricsState = .notFound
+        }
+        log("가사 상태: \(lyricsState)")
+        tick()
+        pushLiveActivity()
+    }
+
+    /// 가사 줄 + 간주 구간(• • •)으로 화면용 줄 만들기
+    static func buildRows(_ lines: [LyricLine], duration: Double) -> [LyricRow] {
+        var rows: [LyricRow] = []
+        guard let first = lines.first else { return rows }
+        if first.time > 3 {
+            rows.append(LyricRow(start: 0, end: first.time, text: "", isGap: true))
+        }
+        for (i, line) in lines.enumerated() {
+            let end = i + 1 < lines.count ? lines[i + 1].time : max(line.time + 4, duration)
+            let blank = line.text.trimmingCharacters(in: .whitespaces).isEmpty || line.text == "♪"
+            if blank {
+                if end - line.time >= 2.5 {
+                    rows.append(LyricRow(start: line.time, end: end, text: "", isGap: true))
+                }
+            } else {
+                rows.append(LyricRow(start: line.time, end: end, text: line.text, isGap: false))
+            }
+        }
+        return rows
+    }
+
     /// 지금 곡의 실제 재생 위치(초) 추정
     private var songPosition: Double {
         guard let np = nowPlaying else { return 0 }
@@ -251,17 +347,18 @@ final class LyricsEngine: ObservableObject {
             let wasPlaying = nowPlaying?.isPlaying
             nowPlaying = np
             lastFetch = Date()
+            status = ""
             if keepAliveOn { BackgroundKeeper.shared.ensurePlaying() }
             LyricsPiPManager.shared.render()
             let keeper = BackgroundKeeper.shared
             log("poll \(np?.isPlaying == true ? "▶" : "⏸") \(appStateText) 무음:\(keeper.isPlaying ? "on" : "off")\(keeper.lastError.map { " 오류:" + $0 } ?? "")")
 
             guard let np else {
-                status = "Spotify에서 음악을 재생해 주세요"
                 if loadedTrackID != nil {
                     loadedTrackID = nil
-                    lines = []
-                    currentIndex = nil
+                    rows = []
+                    currentRow = nil
+                    lyricsState = .idle
                     await live.end()
                 }
                 return
@@ -269,16 +366,8 @@ final class LyricsEngine: ObservableObject {
 
             if np.trackID != loadedTrackID {
                 loadedTrackID = np.trackID
-                lines = []
-                currentIndex = nil
-                status = "가사 찾는 중…"
                 loadArtwork(for: np)
-                pushLiveActivity()
-                let found = await LyricsAPI.fetch(for: np)
-                guard loadedTrackID == np.trackID else { return }
-                lines = found
-                status = found.isEmpty ? "가사를 찾지 못했어요" : ""
-                pushLiveActivity()
+                await loadLyrics(for: np)
             } else if wasPlaying != np.isPlaying {
                 pushLiveActivity()
             }
@@ -292,11 +381,11 @@ final class LyricsEngine: ObservableObject {
     }
 
     private func tick() {
-        guard isSynced else { return }
-        let p = songPosition + offset
-        let idx = lines.lastIndex(where: { $0.time <= p })
-        if idx != currentIndex {
-            currentIndex = idx
+        guard lyricsState == .synced else { return }
+        let p = lyricTime
+        let idx = rows.lastIndex(where: { $0.start <= p })
+        if idx != currentRow {
+            currentRow = idx
             pushLiveActivity()
         }
     }
@@ -306,15 +395,26 @@ final class LyricsEngine: ObservableObject {
 
         var cur = "♪"
         var nxt = ""
-        if lines.isEmpty {
-            cur = status.isEmpty ? "♪" : status
-        } else if !isSynced {
-            cur = "싱크 가사가 없는 곡이에요"
-        } else if let i = currentIndex {
-            cur = lines[i].text
-            nxt = i + 1 < lines.count ? lines[i + 1].text : ""
-        } else {
-            nxt = lines[0].text
+        switch lyricsState {
+        case .idle, .loading:
+            cur = "가사 찾는 중…"
+        case .notFound:
+            cur = "♪ 가사가 없는 곡이에요"
+            nxt = "\(np.title) · \(np.artist)"
+        case .instrumental:
+            cur = "♪ 연주곡"
+            nxt = np.artist
+        case .plain:
+            cur = "♪ \(np.title)"
+            nxt = "싱크 정보가 없는 가사예요"
+        case .synced:
+            if let i = currentRow, rows.indices.contains(i) {
+                cur = rows[i].isGap ? "• • •" : rows[i].text
+                nxt = rows[(i + 1)...].first(where: { !$0.isGap })?.text ?? ""
+            } else {
+                cur = "• • •"
+                nxt = rows.first(where: { !$0.isGap })?.text ?? ""
+            }
         }
 
         LyricsPiPManager.shared.update(title: np.title, artist: np.artist, current: cur, next: nxt)
@@ -388,5 +488,16 @@ extension UIColor {
         getRed(&r, green: &g, blue: &b, alpha: &a)
         return String(format: "%02X%02X%02X",
                       Int(max(0, min(1, r)) * 255), Int(max(0, min(1, g)) * 255), Int(max(0, min(1, b)) * 255))
+    }
+}
+
+extension UIImage {
+    /// 배경용으로 아주 작게 줄이기 (크게 늘리면 자연스럽게 흐려짐)
+    func tiny(_ side: CGFloat) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
     }
 }
