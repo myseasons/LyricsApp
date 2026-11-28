@@ -18,6 +18,7 @@ struct LyricsApp: App {
 struct ContentView: View {
     @StateObject private var auth = SpotifyAuth()
     @StateObject private var engine = LyricsEngine()
+    @ObservedObject private var pip = LyricsPiPManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var hasClientID = !Config.clientID.isEmpty
@@ -148,7 +149,35 @@ struct ContentView: View {
             } else {
                 lyricsList
             }
+            pipBar
         }
+    }
+
+    // MARK: 플로팅(PiP) 가사
+
+    private var pipBar: some View {
+        HStack(spacing: 12) {
+            PiPLayerView()
+                .frame(width: 168, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("플로팅 가사").font(.subheadline.bold())
+                Text(pip.isActive ? "화면 위에 떠 있어요" : "홈으로 나가면 자동으로 떠요")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(pip.isActive ? "끄기" : "띄우기") {
+                if pip.isActive { pip.stop() } else { pip.start() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.green)
+            .disabled(!pip.isPossible && !pip.isActive)
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal)
+        .padding(.bottom, 8)
     }
 
     private var header: some View {

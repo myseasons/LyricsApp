@@ -90,7 +90,7 @@ final class LiveActivityManager {
         lastState = state
         let content = ActivityContent(state: state, staleDate: nil)
 
-        if let activity, activity.activityState == .active {
+        if let activity, activity.activityState == .active || activity.activityState == .stale {
             await activity.update(content)
             return "아일랜드 갱신"
         } else {
@@ -178,6 +178,9 @@ final class LyricsEngine: ObservableObject {
         offset = d.object(forKey: "offset") as? Double ?? 0.3
         liveActivityOn = d.object(forKey: "live_on") as? Bool ?? true
         keepAliveOn = d.object(forKey: "keep_alive") as? Bool ?? true
+        LyricsPiPManager.shared.onLog = { [weak self] msg in
+            Task { @MainActor in self?.log(msg) }
+        }
     }
 
     func start(auth: SpotifyAuth) {
@@ -223,6 +226,7 @@ final class LyricsEngine: ObservableObject {
             nowPlaying = np
             lastFetch = Date()
             if keepAliveOn { BackgroundKeeper.shared.ensurePlaying() }
+            LyricsPiPManager.shared.render()
             let keeper = BackgroundKeeper.shared
             log("poll \(np?.isPlaying == true ? "▶" : "⏸") \(appStateText) 무음:\(keeper.isPlaying ? "on" : "off")\(keeper.lastError.map { " 오류:" + $0 } ?? "")")
 
@@ -271,7 +275,7 @@ final class LyricsEngine: ObservableObject {
     }
 
     private func pushLiveActivity() {
-        guard liveActivityOn, let np = nowPlaying else { return }
+        guard let np = nowPlaying else { return }
 
         var cur = "♪"
         var nxt = ""
@@ -285,6 +289,9 @@ final class LyricsEngine: ObservableObject {
         } else {
             nxt = lines[0].text
         }
+
+        LyricsPiPManager.shared.update(title: "\(np.title) · \(np.artist)", current: cur, next: nxt)
+        guard liveActivityOn else { return }
 
         let pos = songPosition
         let duration = Double(np.durationMs) / 1000
